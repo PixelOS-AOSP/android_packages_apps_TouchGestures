@@ -23,6 +23,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.hardware.Sensor;
+import android.hardware.SensorManager;
 import android.os.Bundle;
 import android.os.UserHandle;
 
@@ -74,6 +76,7 @@ public class TouchscreenGestureSettings extends CollapsingToolbarBaseActivity
 
         private static final String KEY_TOUCHSCREEN_GESTURE = "touchscreen_gesture";
         private static final String TOUCHSCREEN_GESTURE_TITLE = KEY_TOUCHSCREEN_GESTURE + "_%s_title";
+        private static final String KEY_PROXIMITY_CHECK = "touchscreen_gesture_proximity_check";
 
         private TouchscreenGesture[] mTouchscreenGestures;
 
@@ -81,6 +84,13 @@ public class TouchscreenGestureSettings extends CollapsingToolbarBaseActivity
         public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
 
             setPreferencesFromResource(R.xml.touchscreen_gesture_settings, rootKey);
+
+            if (!isProximityCheckSupported(getContext())) {
+                final Preference proximityCheck = findPreference(KEY_PROXIMITY_CHECK);
+                if (proximityCheck != null) {
+                    getPreferenceScreen().removePreference(proximityCheck);
+                }
+            }
 
             if (isTouchscreenGesturesSupported(getContext())) {
                 initTouchscreenGestures();
@@ -153,6 +163,13 @@ public class TouchscreenGestureSettings extends CollapsingToolbarBaseActivity
             }
 
             sendUpdateBroadcast(context, gestures);
+        }
+
+        private static boolean isProximityCheckSupported(final Context context) {
+            final SensorManager sensorManager = context.getSystemService(SensorManager.class);
+            return context.getResources().getBoolean(R.bool.config_proximityCheckOnWake)
+                    && sensorManager != null
+                    && sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY) != null;
         }
 
         private static boolean isTouchscreenGesturesSupported(final Context context) {

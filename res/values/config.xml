@@ -21,4 +21,16 @@
          touchscreen gestures advertised by the device's LineageHW impl. -->
     <integer-array name="config_defaultTouchscreenGestureActions" />
 
+    <!-- Check the proximity sensor before running a gesture action and drop the gesture if
+         the sensor is covered, e.g. in a pocket. Set to false to remove the check and its
+         setting. -->
+    <bool name="config_proximityCheckOnWake">true</bool>
+
+    <!-- Default of the proximity check setting (Settings.System
+         touchscreen_gesture_proximity_check). -->
+    <bool name="config_proximityCheckOnWakeEnabledByDefault">true</bool>
+
+    <!-- How long to wait for the proximity sensor before running the gesture anyway. -->
+    <integer name="config_proximityCheckTimeout">250</integer>
+
 </resources>

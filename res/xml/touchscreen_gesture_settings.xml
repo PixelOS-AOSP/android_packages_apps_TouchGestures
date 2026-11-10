@@ -25,4 +25,10 @@
         android:summary="@string/touchscreen_gestures_haptic_feedback_summary"
         android:defaultValue="true" />
 
+    <com.android.settings.custom.preference.SystemSettingSwitchPreference
+        android:key="touchscreen_gesture_proximity_check"
+        android:title="@string/touchscreen_gestures_proximity_check_title"
+        android:summary="@string/touchscreen_gestures_proximity_check_summary"
+        android:defaultValue="@bool/config_proximityCheckOnWakeEnabledByDefault" />
+
 </PreferenceScreen>

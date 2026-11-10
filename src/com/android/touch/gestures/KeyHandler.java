@@ -21,6 +21,8 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.content.res.Resources;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
@@ -56,6 +58,10 @@ public class KeyHandler implements DeviceKeyHandler {
     private static final int GESTURE_WAKELOCK_DURATION = 3000;
     private static final int EVENT_PROCESS_WAKELOCK_DURATION = 500;
 
+    // Settings.System, toggled from our settings screen.
+    private static final String PROXIMITY_CHECK_SETTING = "touchscreen_gesture_proximity_check";
+    private static final String PACKAGE_NAME = "com.android.touch.gestures";
+
     private final Context mContext;
     private final AudioManager mAudioManager;
     private final PowerManager mPowerManager;
@@ -68,6 +74,8 @@ public class KeyHandler implements DeviceKeyHandler {
     private SensorManager mSensorManager;
     private Sensor mProximitySensor;
     private WakeLock mProximityWakeLock;
+    private int mProximityTimeout;
+    private boolean mProximityCheckDefault;
 
     private String mRearCameraId;
     private boolean mTorchEnabled;
@@ -104,11 +112,22 @@ public class KeyHandler implements DeviceKeyHandler {
 
         mVibrator = context.getSystemService(Vibrator.class);
 
-        if (mProximitySensor != null) {
+        // This runs in system_server, so read our overlayable config through a package context.
+        final Resources res = getPackageResources(context);
+        mProximityTimeout = getInteger(res, "config_proximityCheckTimeout", 250);
+        mProximityCheckDefault = getBoolean(res, "config_proximityCheckOnWakeEnabledByDefault", true);
+        if (getBoolean(res, "config_proximityCheckOnWake", true)) {
             mSensorManager = context.getSystemService(SensorManager.class);
-            mProximitySensor = mSensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY);
-            mProximityWakeLock = mPowerManager.newWakeLock(
-                    PowerManager.PARTIAL_WAKE_LOCK, "TouchscreenGestureProximityWakeLock");
+            // Prefer the wake-up variant: gestures arrive while the device is suspended.
+            mProximitySensor = mSensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY, true);
+            if (mProximitySensor == null) {
+                mProximitySensor = mSensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY);
+            }
+            if (mProximitySensor != null) {
+                mProximityWakeLock = mPowerManager.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK, "TouchscreenGestureProximityWakeLock");
+                mProximityWakeLock.setReferenceCounted(false);
+            }
         }
 
         mContext.registerReceiver(mUpdateReceiver,
@@ -137,9 +156,10 @@ public class KeyHandler implements DeviceKeyHandler {
 
         if (action != 0 && !mEventHandler.hasMessages(GESTURE_REQUEST)) {
             final Message msg = getMessageForAction(action);
-            if (mProximitySensor != null) {
-                mGestureWakeLock.acquire(2 * 100);
-                mEventHandler.sendMessageDelayed(msg, 100);
+            if (isProximityCheckEnabled()) {
+                // Run the action after the timeout unless the sensor answers first.
+                mGestureWakeLock.acquire(2L * mProximityTimeout);
+                mEventHandler.sendMessageDelayed(msg, mProximityTimeout);
                 processEvent(action);
             } else {
                 mGestureWakeLock.acquire(EVENT_PROCESS_WAKELOCK_DURATION);
@@ -155,21 +175,28 @@ public class KeyHandler implements DeviceKeyHandler {
                 Settings.Secure.USER_SETUP_COMPLETE, 0) != 0;
     }
 
+    private boolean isProximityCheckEnabled() {
+        return mProximitySensor != null && Settings.System.getIntForUser(
+                mContext.getContentResolver(), PROXIMITY_CHECK_SETTING,
+                mProximityCheckDefault ? 1 : 0, UserHandle.USER_CURRENT) != 0;
+    }
+
     private void processEvent(final int action) {
-        mProximityWakeLock.acquire();
-        mSensorManager.registerListener(new SensorEventListener() {
+        final long timeout = 2L * mProximityTimeout;
+        mProximityWakeLock.acquire(timeout);
+        final SensorEventListener listener = new SensorEventListener() {
             @Override
             public void onSensorChanged(SensorEvent event) {
-                mProximityWakeLock.release();
-                mSensorManager.unregisterListener(this);
+                stopProximityCheck(this);
                 if (!mEventHandler.hasMessages(GESTURE_REQUEST)) {
-                    // The sensor took too long; ignoring
+                    // The sensor took too long, the action already ran.
                     return;
                 }
                 mEventHandler.removeMessages(GESTURE_REQUEST);
                 if (event.values[0] >= mProximitySensor.getMaximumRange()) {
-                    Message msg = getMessageForAction(action);
-                    mEventHandler.sendMessage(msg);
+                    mEventHandler.sendMessage(getMessageForAction(action));
+                } else {
+                    Log.i(TAG, "Proximity sensor covered, ignoring gesture");
                 }
             }
 
@@ -177,8 +204,37 @@ public class KeyHandler implements DeviceKeyHandler {
             public void onAccuracyChanged(Sensor sensor, int accuracy) {
                 // Ignore
             }
+        };
+        mSensorManager.registerListener(listener, mProximitySensor,
+                SensorManager.SENSOR_DELAY_FASTEST, mEventHandler);
+        // Don't keep the sensor on if it never reports.
+        mEventHandler.postDelayed(() -> stopProximityCheck(listener), timeout);
+    }
 
-        }, mProximitySensor, SensorManager.SENSOR_DELAY_FASTEST);
+    private void stopProximityCheck(SensorEventListener listener) {
+        mSensorManager.unregisterListener(listener);
+        if (mProximityWakeLock.isHeld()) {
+            mProximityWakeLock.release();
+        }
+    }
+
+    private static Resources getPackageResources(Context context) {
+        try {
+            return context.createPackageContext(PACKAGE_NAME, 0).getResources();
+        } catch (PackageManager.NameNotFoundException e) {
+            Log.w(TAG, "Unable to load resources, using defaults", e);
+            return null;
+        }
+    }
+
+    private static boolean getBoolean(Resources res, String name, boolean def) {
+        final int id = res == null ? 0 : res.getIdentifier(name, "bool", PACKAGE_NAME);
+        return id != 0 ? res.getBoolean(id) : def;
+    }
+
+    private static int getInteger(Resources res, String name, int def) {
+        final int id = res == null ? 0 : res.getIdentifier(name, "integer", PACKAGE_NAME);
+        return id != 0 ? res.getInteger(id) : def;
     }
 
     private Message getMessageForAction(final int action) {
